@@ -53,18 +53,18 @@
 ## 系统架构
 
 ```text
-[device-simulator 设备模拟器]  车队台账存 MongoDB(bikes, 8.48万辆, 首次启动自动seed) 12 区县建模 5s/50m 双触发上报 + 漂移注入 + 伴随车辆场景
+[coordinates-simulator 设备模拟器]  车队台账存 MongoDB(bikes, 8.48万辆, 首次启动自动seed) 12 区县建模 5s/50m 双触发上报 + 漂移注入 + 伴随车辆场景
         │ Kafka bike-gps-raw（削峰）
         ▼
-[flink-jobs]  ①GpsCleanJob  速度极限过滤→卡尔曼滤波→5点中值滤波
+[coordinates-flink-jobs]  ①GpsCleanJob  速度极限过滤→卡尔曼滤波→5点中值滤波
               │               ├─ bike-gps-clean  ├─ Redis GEO bike:latest  └─ TDengine gps_trace(KEEP 90d)
               ②FenceJob       广播围栏 + STRtree 粗筛 + JTS covers 精筛 + 事件时间定时器防抖
               │               └─ bike-fence-alert
               ③H3AggJob       H3 res8 + 1min 滚动窗口 distinct 车辆数 → Redis heat:*
         ▼
-[api-server Spring Boot]  REST 9 组接口 + 告警归档(MongoDB) + SSE 实时推送
+[coordinates-server Spring Boot]  REST 9 组接口 + 告警归档(MongoDB) + SSE 实时推送
         ▼
-[frontend Vue3+TS+Vite]   监控大屏：深色天地图 + 车辆状态散点(Canvas) + 围栏状态着色 + 车辆热力云 + ECharts 面板 + SSE 告警
+[coordinates-web Vue3+TS+Vite]   监控大屏：深色天地图 + 车辆状态散点(Canvas) + 围栏状态着色 + 车辆热力云 + ECharts 面板 + SSE 告警
 ```
 
 ## 技术栈
@@ -91,21 +91,23 @@
 
 ```text
 coordinates/
-├── coordinate-common/   # 公共库：GeoHash 九宫格、坐标三系转换、射线法判定、消息模型
-├── device-simulator/    # 设备模拟器：车辆建模、双触发上报、漂移/伴随车辆场景注入
-├── flink-jobs/          # 三个 Flink 作业：GpsCleanJob / FenceJob / H3AggJob
-├── api-server/          # Spring Boot 后端：REST 9 组接口 + SSE + 告警归档
-├── frontend/            # Vue3 监控大屏：深色地图、状态散点、围栏着色、ECharts 面板、SSE 告警
-├── scripts/             # deploy-helper.sh（VM 一键启停/作业部署）、docker-compose.yml、围栏导入/体检工具
-└── pom.xml              # Maven 多模块父 POM（groupId com.bike.monitor）
+├── coordinates-parent/          # Maven 聚合根：mvn 命令在本目录执行
+│   ├── pom.xml                  # 父 POM（groupId com.bike.monitor，artifactId coordinates-parent）
+│   ├── coordinates-common/      # 公共库：GeoHash 九宫格、坐标三系转换、射线法判定、消息模型
+│   ├── coordinates-simulator/   # 设备模拟器：车辆建模、双触发上报、漂移/伴随车辆场景注入
+│   ├── coordinates-flink-jobs/  # 三个 Flink 作业：GpsCleanJob / FenceJob / H3AggJob
+│   └── coordinates-server/      # Spring Boot 后端：REST 9 组接口 + SSE + 告警归档
+├── coordinates-web/             # Vue3 监控大屏：深色地图、状态散点、围栏着色、ECharts 面板、SSE 告警
+├── scripts/                     # deploy-helper.sh（VM 一键启停/作业部署）、docker-compose.yml、围栏导入/体检工具
+└── assets/                      # README 配图
 ```
 
 ## 环境要求
 
-环境分工：**中间件与 Flink 全部运行在虚拟机 192.168.1.25（CentOS 7，8G 内存）**；开发机跑模拟器、api-server、前端，通过 IP 访问虚拟机。
+环境分工：**中间件与 Flink 全部运行在虚拟机 192.168.1.25（CentOS 7，8G 内存）**；开发机跑模拟器、后端、前端，通过 IP 访问虚拟机。
 
 - 虚拟机：Docker + docker compose（compose 文件即 `scripts/docker-compose.yml`）
-- 开发机：JDK 8 + Maven 3.9.8、Node ≥ 18
+- 开发机：JDK 8 + Maven 3.9.8、Node ≥ 18（用 JDK 21+ 构建也可，pom 会按 JDK 版本自动开启 `-proc:full`）
 - 内存预算（8G，宿主 + Docker 留 ~2G）：Redis 256m｜MongoDB 512m｜TDengine 768m｜ZK 512m｜Kafka 768m｜Flink JM 1400m + TM 1700m，slot 9 = 三作业并行度之和（4+3+2）
 
 ## 快速开始
@@ -133,7 +135,7 @@ for t in "bike-gps-raw 4" "bike-gps-clean 4" "bike-fence-alert 2"; do
 done
 ```
 
-注意：`fence-config` topic 由 api-server/FenceJob 交互产生，清 topic 时必须保留——FenceJob 无状态恢复，靠重放 `fence-config` 拿围栏规则。
+注意：`fence-config` topic 由 coordinates-server/FenceJob 交互产生，清 topic 时必须保留——FenceJob 无状态恢复，靠重放 `fence-config` 拿围栏规则。
 
 ### 围栏数据导入（可选）
 
@@ -154,30 +156,30 @@ node scripts/import-fences.mjs
 #    ratio 0.2 生产爬到 ~9k/s 贴能力线；speed 60 冲 ~28k/s 必积压，仅短时压测。
 #    车队台账存 MongoDB bikes 集合：首次启动自动 seed 全量 8.48 万辆，此后从库加载；
 #    vehicle-ratio 为活跃车辆抽样比例。--mongo 默认 mongodb://192.168.1.25:27017/bike_monitor）
-java -jar device-simulator\target\device-simulator-1.0.0-SNAPSHOT.jar --kafka=192.168.1.25:9092 --speed-factor=20 --vehicle-ratio=0.1
+java -jar coordinates-parent/coordinates-simulator/target/coordinates-simulator-1.0.0-SNAPSHOT.jar --kafka=192.168.1.25:9092 --speed-factor=20 --vehicle-ratio=0.1
 
 # 2.1 生成固定设备历史轨迹（沿 OSM 路网骑一天，需 Flink GpsCleanJob 已启动；发完即退出）
-java -jar device-simulator\target\device-simulator-1.0.0-SNAPSHOT.jar --mode=history-trace
+java -jar coordinates-parent/coordinates-simulator/target/coordinates-simulator-1.0.0-SNAPSHOT.jar --mode=history-trace
 #    生成 BMXC000123 昨天 00:00–24:00 的 5 段行程，前端访问 http://localhost:5173/#/trace 查询
 
 # 3. 启动后端（application.yml 的 Redis/Mongo/Kafka/TDengine 已指向 192.168.1.25）
-java -jar api-server\target\api-server-1.0.0-SNAPSHOT.jar
+java -jar coordinates-parent/coordinates-server/target/coordinates-server-1.0.0-SNAPSHOT.jar
 
 # 4. 启动前端（开发期 Vite proxy /api → 8080）
-#    先在 frontend/.env.local 写入 VITE_TIANDITU_KEY=<你的天地图 key>，否则底图瓦片无法加载
-cd frontend && npm install && npm run dev     # → http://localhost:5173
+#    先在 coordinates-web/.env.local 写入 VITE_TIANDITU_KEY=<你的天地图 key>，否则底图瓦片无法加载
+cd coordinates-web && npm install && npm run dev     # → http://localhost:5173
 ```
 
 ## 配置说明
 
 | 配置项 | 说明 | 默认值 |
 | ---- | ---- | ---- |
-| `api-server/src/main/resources/application.yml` 的 `spring.redis.host` | Redis 地址 | 192.168.1.25 |
+| `coordinates-parent/coordinates-server/src/main/resources/application.yml` 的 `spring.redis.host` | Redis 地址 | 192.168.1.25 |
 | 同文件 `spring.data.mongodb.uri` | MongoDB 连接（库 bike_monitor） | mongodb://192.168.1.25:27017/bike_monitor |
 | 同文件 `spring.kafka.bootstrap-servers` | Kafka 地址 | 192.168.1.25:9092 |
 | 同文件 `tdengine.url` | TDengine REST 连接（root/taosdata） | jdbc:TAOS-RS://192.168.1.25:6041 |
 | `/opt/.env` 的 `KAFKA_HOST_IP` | Kafka 对宿主机广播地址，需与 VM IP 一致 | 192.168.1.25 |
-| `frontend/.env.local` 的 `VITE_TIANDITU_KEY` | 天地图 key（需自行申请，仓库不内置；生产应绑域名白名单） | 未配置 |
+| `coordinates-web/.env.local` 的 `VITE_TIANDITU_KEY` | 天地图 key（需自行申请，仓库不内置；生产应绑域名白名单） | 未配置 |
 | `knife4j.production=true` | 生产环境关闭在线文档 | 未开启 |
 
 ## 演示对照
@@ -189,9 +191,9 @@ cd frontend && npm install && npm run dev     # → http://localhost:5173
 | 相似度 | `GET /api/similarity?bikeA=..&bikeB=..`（配合模拟器伴随车辆场景=套牌车） |
 | 坐标系 | `GET /api/coord/convert?lng=..&lat=..` 同点三系对比 |
 | 存储 | Redis `bike:latest`（热）/ TDengine `gps_trace`（冷, KEEP 90d）/ MongoDB（属性） |
-| GeoHash | `coordinate-common/GeoHash.java` 九宫格实现；页面热力云（leaflet.heat 核密度，默认关闭、勾选开启，zoom<11 自动显示） |
+| GeoHash | `coordinates-common/.../util/GeoHashUtils.java` 九宫格实现；页面热力云（leaflet.heat 核密度，默认关闭、勾选开启，zoom<11 自动显示） |
 | 选型 | 四种存储各司其职，「系统架构」图即答案 |
-| 射线法 | `RayCastingTest`：凹多边形/边界/顶点 20 用例，与 JTS covers 对照 |
+| 射线法 | `RayCastingUtilsTest`：凹多边形/边界/顶点 20 用例，与 JTS covers 对照 |
 | 10 万围栏 | `FenceIndexBenchmark`：STRtree 5.5µs/点 vs 全量 254µs，加速 46 倍 |
 | Flink 报警 | 页面画围栏 → SSE 实时弹 ENTER/EXIT → Mongo alerts 归档 |
 | 系统设计 | 全链路：双触发上报→削峰→H3 聚合/实时点位→热力云→bbox 点位接口 |
@@ -202,16 +204,17 @@ cd frontend && npm install && npm run dev     # → http://localhost:5173
 
 ```bash
 # 开发机：打包（必须带 clean，见常见问题）→ 传 jar
-mvn clean package -pl flink-jobs -am
-scp flink-jobs/target/flink-jobs-1.0.0-SNAPSHOT.jar root@192.168.1.25:/opt/
+cd coordinates-parent
+mvn clean package -pl coordinates-flink-jobs -am
+scp coordinates-flink-jobs/target/coordinates-flink-jobs-1.0.0-SNAPSHOT.jar root@192.168.1.25:/opt/
 ```
 
 ```bash
 # 虚拟机：--fresh = 取消在跑作业、覆盖 jar、重新提交；日常启动不带 jar 不带 --fresh
-./deploy-helper.sh ./flink-jobs-1.0.0-SNAPSHOT.jar --fresh
+./deploy-helper.sh ./coordinates-flink-jobs-1.0.0-SNAPSHOT.jar --fresh
 ```
 
-根 POM 已设 `maven.test.skip=true`，跑测试用 `mvn test -Dmaven.test.skip=false`。
+根 POM 已设 `maven.test.skip=true`，跑测试用 `mvn test -Dmaven.test.skip=false`（在 `coordinates-parent/` 下执行）。
 
 ## API 文档
 

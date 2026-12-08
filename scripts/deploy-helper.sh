@@ -8,7 +8,7 @@
 #   ./deploy-helper.sh stop
 #
 # 重新打包后部署新作业 jar（在 Windows 上 mvn package 后 scp 到虚拟机）:
-#   ./deploy-helper.sh /opt/flink-jobs/flink-jobs-1.0.0-SNAPSHOT.jar --fresh
+#   ./deploy-helper.sh /opt/coordinates-flink-jobs-1.0.0-SNAPSHOT.jar --fresh
 #
 # 说明:
 #   --fresh    先取消所有在跑作业，再部署并提交新 jar（jar 更新后必须用这个）

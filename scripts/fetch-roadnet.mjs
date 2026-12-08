@@ -2,7 +2,7 @@
 import { writeFileSync, mkdirSync } from 'node:fs'
 
 const BBOX = '39.85,116.32,40.01,116.55' // south,west,north,east
-const OUT = 'device-simulator/src/main/resources/roadnet/beijing-center.json'
+const OUT = 'coordinates-parent/coordinates-simulator/src/main/resources/roadnet/beijing-center.json'
 const HIGHWAYS = '^(primary|secondary|tertiary|unclassified|residential|living_street|service|cycleway)$'
 const QUERY = `[out:json][timeout:300];way[highway~"${HIGHWAYS}"](${BBOX});out body;>;out skel qt;`
 const ENDPOINT = 'https://overpass-api.de/api/interpreter'
@@ -167,6 +167,6 @@ const out = {
   nodes: outNodes.map(p => [Math.round(p[0] * 1e6) / 1e6, Math.round(p[1] * 1e6) / 1e6]),
   edges: outEdges
 }
-mkdirSync('device-simulator/src/main/resources/roadnet', { recursive: true })
+mkdirSync('coordinates-parent/coordinates-simulator/src/main/resources/roadnet', { recursive: true })
 writeFileSync(OUT, JSON.stringify(out))
 console.log(`已写入 ${OUT}，大小 ${(JSON.stringify(out).length / 1024 / 1024).toFixed(2)}MB`)
